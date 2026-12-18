@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function myUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function coupleDoc(coupleId) {
+      return get(/databases/$(database)/documents/couples/$(coupleId)).data;
+    }
+
+    function isMemberOfCouple(coupleId) {
+      return isSignedIn()
+        && coupleId != null
+        && exists(/databases/$(database)/documents/couples/$(coupleId))
+        && request.auth.uid in coupleDoc(coupleId).members;
+    }
+
+    function sharesCoupleWith(targetUid) {
+      let userExists = exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      let coupleId = userExists ? myUserDoc().coupleId : null;
+      return isSignedIn()
+        && coupleId != null
+        && exists(/databases/$(database)/documents/couples/$(coupleId))
+        && request.auth.uid in coupleDoc(coupleId).members
+        && targetUid in coupleDoc(coupleId).members;
+    }
+
+    // User profile & personal settings
+    match /users/{uid} {
+      allow get: if isOwner(uid) || sharesCoupleWith(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) && request.resource.data.uid == request.auth.uid;
+      allow update: if isOwner(uid) && request.resource.data.uid == resource.data.uid;
+      allow delete: if false;
+    }
+
+    // Couple pairing document (single source of truth for partnership)
+    match /couples/{coupleId} {
+      allow get: if isSignedIn() && (
+        request.auth.uid in resource.data.members
+        || (
+          resource.data.status == 'pending'
+          && resource.data.members.size() == 1
+          && exists(/databases/$(database)/documents/invites/$(resource.data.inviteCode))
+          && get(/databases/$(database)/documents/invites/$(resource.data.inviteCode)).data.used == false
+        )
+      );
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.members.size() == 1
+        && request.auth.uid in request.resource.data.members;
+
+      // Allow existing member to update/dissolve, OR a joining partner claiming a valid unused invite
+      allow update: if isSignedIn() && (
+        (request.auth.uid in resource.data.members)
+        || (
+          resource.data.status == 'pending'
+          && resource.data.members.size() == 1
+          && request.resource.data.members.size() == 2
+          && request.auth.uid in request.resource.data.members
+          && resource.data.members[0] in request.resource.data.members
+          && request.resource.data.status == 'active'
+          && exists(/databases/$(database)/documents/invites/$(resource.data.inviteCode))
+          && get(/databases/$(database)/documents/invites/$(resource.data.inviteCode)).data.coupleId == coupleId
+        )
+      );
+
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.members;
+    }
+
+    // Private invitation codes: lookup by exact code only (never listable)
+    match /invites/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.creatorUid == request.auth.uid
+        && request.resource.data.used == false;
+      allow update: if isSignedIn() && (
+        resource.data.creatorUid == request.auth.uid
+        || (
+          resource.data.used == false
+          && request.resource.data.used == true
+          && request.resource.data.usedBy == request.auth.uid
+          && request.resource.data.coupleId == resource.data.coupleId
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.creatorUid == request.auth.uid;
+    }
+
+    // Personal & shared transactions
+    match /transactions/{txId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || sharesCoupleWith(resource.data.ownerUid)
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Personal categories & monthly category budgets
+    match /categories/{catId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || sharesCoupleWith(resource.data.ownerUid)
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Personal & shared savings goals
+    match /savingsGoals/{goalId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid
+        || sharesCoupleWith(resource.data.ownerUid)
+      );
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isSignedIn() && (
+        (resource.data.ownerUid == request.auth.uid && request.resource.data.ownerUid == resource.data.ownerUid)
+        || (
+          resource.data.scope == 'shared'
+          && sharesCoupleWith(resource.data.ownerUid)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.scope == 'shared'
+        )
+      );
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+  }
+}

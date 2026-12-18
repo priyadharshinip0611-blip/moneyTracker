@@ -1,0 +1,16 @@
+{
+  "name": "DuoTrack — Shared Personal Finance",
+  "short_name": "DuoTrack",
+  "description": "Private real-time shared personal finance and expense tracker for couples.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
